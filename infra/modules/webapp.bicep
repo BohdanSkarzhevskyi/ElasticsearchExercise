@@ -21,7 +21,8 @@ param configLabel string = ''
 param version string = 'unknown'
 @description('false for feature environments: no admin endpoints and no Key Vault access for their identity.')
 param adminEnabled bool = true
-param logAnalyticsWorkspaceId string
+@description('Empty = no diagnostic setting. Linking one to a workspace needs workspaces/sharedKeys/action on it, which the feature pipeline deliberately lacks.')
+param logAnalyticsWorkspaceId string = ''
 
 resource site 'Microsoft.Web/sites@2023-12-01' = {
   name: name
@@ -77,7 +78,7 @@ resource ftpBasicAuth 'Microsoft.Web/sites/basicPublishingCredentialsPolicies@20
 }
 
 // Console + app logs catch startup crashes (500.30) that never reach Application Insights.
-resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!empty(logAnalyticsWorkspaceId)) {
   name: 'to-log-analytics'
   scope: site
   properties: {

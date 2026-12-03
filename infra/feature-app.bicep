@@ -33,7 +33,6 @@ var suffix = take(uniqueString('/subscriptions/${subscription().subscriptionId}/
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = { name: 'id-${name}-feature', scope: sharedRg }
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = { name: 'appi-${name}', scope: sharedRg }
-resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = { name: 'log-${name}', scope: sharedRg }
 resource appConfig 'Microsoft.AppConfiguration/configurationStores@2024-05-01' existing = { name: 'appcfg-${name}-${suffix}', scope: sharedRg }
 resource sqlServer 'Microsoft.Sql/servers@2023-08-01' existing = { name: 'sql-${name}-${suffix}', scope: sharedRg }
 
@@ -65,7 +64,8 @@ module web 'modules/webapp.bicep' = {
     configLabel: branchSlug
     version: appVersion
     adminEnabled: false
-    logAnalyticsWorkspaceId: workspace.id
+    // No diagnostic setting: it would need the shared workspace's keys (sharedKeys/action), which the feature
+    // service connection must not have. Telemetry still reaches App Insights; use the log stream for startup crashes.
   }
 }
 
