@@ -37,6 +37,17 @@ public class ElasticQueryTests
         Assert.Contains("displayName._2gram", mm["fields"]!.AsArray().Select(f => f!.GetValue<string>()));
     }
 
+    [Fact]
+    public void Suggest_highlight_uses_one_escaped_wildcard_per_token()
+    {
+        var query = ElasticAddressSearchService.BuildSuggestHighlightQuery(" keizersg, 12* ");
+        var dsl = JsonNode.Parse(Client.RequestResponseSerializer.SerializeToString(query))!;
+
+        var wildcards = Clauses(dsl["bool"]!["should"]).Select(c => c["wildcard"]!["displayName"]!).ToList();
+        Assert.Equal(["keizersg*", @"12\**"], wildcards.Select(w => w["value"]!.GetValue<string>()));
+        Assert.All(wildcards, w => Assert.True(w["case_insensitive"]!.GetValue<bool>()));
+    }
+
     [Theory]
     [InlineData("3511", "3511")]
     [InlineData("3511 K", "3511k")]
