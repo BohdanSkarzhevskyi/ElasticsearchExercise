@@ -1,0 +1,361 @@
+# CI/CD for NL Address Search (GitHub repo → Azure DevOps Pipelines).
+#
+#   PR to main          → Build + unit/integration tests (no deployment)
+#   push to feature/*   → Build + tests → ephemeral feature environment (own Web App + App Config label)
+#   push to main        → Build + tests → infra (Bicep) → DB migrations → Web App + Function App → smoke tests
+#                         (on failure: the previous successful build's packages are redeployed)
+#
+# Security model: feature branches run YAML nobody reviewed yet, so they deploy with sc-nladdress-feature, which can
+# only write to rg-nladdress-dev-features. sc-nladdress-dev (Contributor + RBAC admin + SQL admin) must have a
+# "Branch control" check allowing only refs/heads/main. Never interpolate $(macros) holding user-controlled data
+# (branch names, parameters) into script text: pass them through env: and quote them.
+name: $(Date:yyyyMMdd)$(Rev:.r)
+
+trigger:
+  batch: true
+  branches:
+    include: [main, feature/*]
+  paths:
+    exclude: ['**/*.md', docs/*]
+
+pr:
+  branches:
+    include: [main]
+
+variables:
+  - template: templates/variables.yml
+  - group: nladdress-dev # SqlAdminGroupName, SqlAdminGroupObjectId
+
+pool:
+  ${{ if eq(variables.agentPool, 'hosted') }}:
+    vmImage: ubuntu-24.04
+  ${{ else }}:
+    name: ${{ variables.agentPool }}
+
+stages:
+  # ------------------------------------------------------------------------------------------
+  - stage: Build
+    displayName: Build & test
+    jobs:
+      - job: Web
+        displayName: React app
+        steps:
+          - task: NodeTool@0
+            inputs: { versionSpec: $(nodeVersion) }
+          - task: Cache@2
+            inputs:
+              key: npm | "$(Agent.OS)" | web/package-lock.json
+              path: $(Pipeline.Workspace)/.npm
+          - script: |
+              npm ci --ignore-scripts --cache $(Pipeline.Workspace)/.npm
+              npm run lint
+              npm run typecheck
+              npm test
+              npm run build
+            workingDirectory: web
+            displayName: Lint, typecheck, test, build
+          - publish: web/dist
+            artifact: web
+
+      - job: Dotnet
+        displayName: .NET build + unit tests
+        steps:
+          - task: UseDotNet@2
+            inputs: { version: $(dotnetVersion) }
+          - template: templates/nuget-restore.yml
+          - script: dotnet build NlAddress.slnx -c $(buildConfiguration) -warnaserror --no-restore
+            displayName: Build (warnings as errors, NuGet audit)
+          - script: >
+              dotnet test tests/NlAddress.UnitTests -c $(buildConfiguration) --no-build
+              --logger trx --results-directory $(Agent.TempDirectory)/tests
+              --collect "XPlat Code Coverage"
+            displayName: Unit tests
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs: { testResultsFormat: VSTest, testResultsFiles: '$(Agent.TempDirectory)/tests/**/*.trx', testRunTitle: Unit }
+          - task: PublishCodeCoverageResults@2
+            condition: succeededOrFailed()
+            inputs: { summaryFileLocation: '$(Agent.TempDirectory)/tests/**/coverage.cobertura.xml' }
+
+      - job: IntegrationTests
+        displayName: Integration tests (Testcontainers)
+        timeoutInMinutes: 30
+        steps:
+          - task: UseDotNet@2
+            inputs: { version: $(dotnetVersion) }
+          - template: templates/nuget-restore.yml
+          # Docker is preinstalled on Microsoft-hosted Ubuntu agents: real Elasticsearch 9 + SQL Server 2022.
+          - script: >
+              dotnet test tests/NlAddress.IntegrationTests -c $(buildConfiguration) --no-restore
+              --logger trx --results-directory $(Agent.TempDirectory)/itests
+              --collect "XPlat Code Coverage"
+            displayName: Integration tests
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs: { testResultsFormat: VSTest, testResultsFiles: '$(Agent.TempDirectory)/itests/**/*.trx', testRunTitle: Integration }
+          - publish: $(Agent.TempDirectory)/itests
+            artifact: integration-coverage
+            condition: succeededOrFailed()
+            displayName: Keep integration coverage files
+
+      - job: Package
+        # Never package (and therefore never deploy) something that failed any test.
+        dependsOn: [Web, Dotnet, IntegrationTests]
+        condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+        steps:
+          - task: UseDotNet@2
+            inputs: { version: $(dotnetVersion) }
+          - template: templates/nuget-restore.yml
+          - download: current
+            artifact: web
+          - script: |
+              set -e
+              mkdir -p src/NlAddress.Api/wwwroot
+              cp -r $(Pipeline.Workspace)/web/. src/NlAddress.Api/wwwroot/
+              find src/NlAddress.Api/wwwroot -name '*.map' -delete   # source maps are not shipped
+              dotnet publish src/NlAddress.Api -c $(buildConfiguration) --no-restore -o $(Build.ArtifactStagingDirectory)/api
+              dotnet publish src/NlAddress.Functions -c $(buildConfiguration) --no-restore -o $(Build.ArtifactStagingDirectory)/functions
+              dotnet publish src/NlAddress.DbMigrator -c $(buildConfiguration) --no-restore -o $(Build.ArtifactStagingDirectory)/dbmigrator
+              cd $(Build.ArtifactStagingDirectory)
+              (cd api && zip -qr ../api.zip .)
+              (cd functions && zip -qr ../functions.zip .)
+            displayName: Publish API (with React build), Functions, DbMigrator
+          - script: |
+              set -e
+              az bicep build -f infra/main.bicep --stdout > /dev/null
+              az bicep build -f infra/feature-app.bicep --stdout > /dev/null
+              SQL_ADMIN_GROUP_OBJECT_ID=00000000-0000-0000-0000-000000000000 az bicep build-params -f infra/main.dev.bicepparam --stdout > /dev/null
+            displayName: Validate Bicep
+          - publish: $(Build.ArtifactStagingDirectory)/api.zip
+            artifact: api
+          - publish: $(Build.ArtifactStagingDirectory)/functions.zip
+            artifact: functions
+          - publish: $(Build.ArtifactStagingDirectory)/dbmigrator
+            artifact: dbmigrator
+          - publish: infra
+            artifact: infra
+
+  # ------------------------------------------------------------------------------------------
+  - stage: DeployDev
+    displayName: Deploy dev (main)
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: Dev
+        environment: nladdress-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  name: infra
+                  displayName: Bicep → shared infrastructure
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # SKUs come from main.dev.bicepparam (same file bootstrap.sh uses), never from defaults.
+                    inlineScript: |
+                      set -euo pipefail
+                      # An undefined variable-group entry arrives as the literal text "$(AlertEmail)".
+                      [[ "${NLADDRESS_ALERT_EMAIL:-}" == '$('* ]] && export NLADDRESS_ALERT_EMAIL=''
+                      out=$(az deployment group create -g "$RESOURCE_GROUP" -n "main-$BUILD_BUILDID" \
+                        -f "$PIPELINE_WORKSPACE/infra/main.bicep" -p "$PIPELINE_WORKSPACE/infra/main.dev.bicepparam" \
+                        --query properties.outputs -o json)
+                      for k in webAppName webAppUrl functionAppName sqlServerName sqlServerFqdn sqlDatabaseName \
+                               identityName funcIdentityName featureIdentityName storageAccountName; do
+                        v=$(echo "$out" | jq -r ".$k.value")
+                        echo "##vso[task.setvariable variable=$k;isOutput=true]$v"
+                      done
+                      bash "$PIPELINE_WORKSPACE/infra/scripts/remove-legacy-roles.sh" "$RESOURCE_GROUP" \
+                        "$(echo "$out" | jq -r .identityName.value)" "$(echo "$out" | jq -r .storageAccountName.value)"
+                  env:
+                    RESOURCE_GROUP: $(resourceGroup)
+                    SQL_ADMIN_GROUP_NAME: $(SqlAdminGroupName)
+                    SQL_ADMIN_GROUP_OBJECT_ID: $(SqlAdminGroupObjectId)
+                    NLADDRESS_ALERT_EMAIL: $(AlertEmail) # optional variable-group entry; empty → no alert rules
+                    APP_VERSION: $(Build.BuildNumber)
+
+                - task: AzureCLI@2
+                  displayName: Database migrations (DbUp, Entra auth)
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      ip=$(curl -fsS https://api.ipify.org)
+                      rule="agent-$BUILD_BUILDID"
+                      az sql server firewall-rule create -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "$rule" \
+                        --start-ip-address "$ip" --end-ip-address "$ip" -o none
+                      trap 'az sql server firewall-rule delete -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "$rule" -o none' EXIT
+                      # The service connection's principal is a member of the SQL admin Entra group;
+                      # "Active Directory Default" picks up the az CLI login of this task.
+                      dotnet "$PIPELINE_WORKSPACE/dbmigrator/NlAddress.DbMigrator.dll" \
+                        --connection-string "Server=tcp:$SQL_FQDN,1433;Database=$SQL_DB;Authentication=Active Directory Default;Encrypt=True;Connect Timeout=120" \
+                        --writer-identity "$FUNC_IDENTITY" --reader-identity "$WEB_IDENTITY" --reader-identity "$FEATURE_IDENTITY"
+                  env:
+                    RESOURCE_GROUP: $(resourceGroup)
+                    SQL_SERVER: $(infra.sqlServerName)
+                    SQL_FQDN: $(infra.sqlServerFqdn)
+                    SQL_DB: $(infra.sqlDatabaseName)
+                    WEB_IDENTITY: $(infra.identityName)
+                    FUNC_IDENTITY: $(infra.funcIdentityName)
+                    FEATURE_IDENTITY: $(infra.featureIdentityName)
+
+                - template: templates/deploy-apps.yml
+                  parameters:
+                    serviceConnection: $(azureServiceConnection)
+                    webAppName: $(infra.webAppName)
+                    functionAppName: $(infra.functionAppName)
+                    packages: $(Pipeline.Workspace)
+
+                - template: templates/smoke-test.yml
+                  parameters:
+                    url: $(infra.webAppUrl)
+
+                - task: AzureCLI@2
+                  displayName: Smoke test Function App (worker started, functions indexed)
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # A worker that crashes at startup (e.g. the App Insights TypeLoadException) indexes no
+                    # functions, even though the zip deployment itself "succeeded".
+                    inlineScript: |
+                      set -uo pipefail
+                      for i in $(seq 1 18); do
+                        names=$(az functionapp function list -g "$RESOURCE_GROUP" -n "$FUNCTION_APP" --query "[].name" -o tsv 2>/dev/null || true)
+                        if echo "$names" | grep -q "ImportPostcodeArea"; then echo "$names"; echo "Functions indexed."; exit 0; fi
+                        echo "attempt $i: functions not indexed yet"; sleep 10
+                      done
+                      echo "##vso[task.logissue type=error]$FUNCTION_APP did not index its functions (worker crash on startup?)"
+                      exit 1
+                  env:
+                    RESOURCE_GROUP: $(resourceGroup)
+                    FUNCTION_APP: $(infra.functionAppName)
+
+            # No deployment slots on F1, so roll back by redeploying the last successful main build's packages.
+            # (Infrastructure and migrations are not rolled back: migrations are expand-only by convention.)
+            on:
+              failure:
+                steps:
+                  - task: DownloadPipelineArtifact@2
+                    displayName: Download previous successful packages
+                    inputs:
+                      source: specific
+                      project: $(System.TeamProjectId)
+                      pipeline: $(System.DefinitionId)
+                      runVersion: latestFromBranch
+                      runBranch: refs/heads/main
+                      itemPattern: |
+                        api/**
+                        functions/**
+                      path: $(Pipeline.Workspace)/rollback
+                  - task: AzureCLI@2
+                    displayName: Resolve app names
+                    name: names
+                    inputs:
+                      azureSubscription: $(azureServiceConnection)
+                      scriptType: bash
+                      scriptLocation: inlineScript
+                      inlineScript: |
+                        set -euo pipefail
+                        web=$(az webapp list -g "$RESOURCE_GROUP" --query "[?tags.\"nladdress-branch\"=='main'].name | [0]" -o tsv)
+                        func=$(az functionapp list -g "$RESOURCE_GROUP" --query "[0].name" -o tsv)
+                        echo "##vso[task.setvariable variable=web;isOutput=true]$web"
+                        echo "##vso[task.setvariable variable=func;isOutput=true]$func"
+                    env:
+                      RESOURCE_GROUP: $(resourceGroup)
+                  - template: templates/deploy-apps.yml
+                    parameters:
+                      serviceConnection: $(azureServiceConnection)
+                      webAppName: $(names.web)
+                      functionAppName: $(names.func)
+                      packages: $(Pipeline.Workspace)/rollback
+
+  # ------------------------------------------------------------------------------------------
+  - stage: DeployFeature
+    displayName: Deploy feature environment
+    dependsOn: Build
+    condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/feature/'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: Feature
+        environment: nladdress-feature
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - bash: |
+                    set -euo pipefail
+                    full="${BUILD_SOURCEBRANCH#refs/heads/}"
+                    # feature/Fuzzy_Search-v2 → fuzzy-search-v2-3f9a1c: ≤13 readable chars + '-' + 6 hex of the full
+                    # name, so different branches never share a slug (feature/Foo vs feature/foo) and it is never empty.
+                    base=$(printf '%s' "${full#feature/}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-13 | sed -E 's/-+$//')
+                    hash=$(printf '%s' "$full" | sha1sum | cut -c1-6)
+                    slug="${base:+$base-}$hash"
+                    if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]]; then
+                      echo "##vso[task.logissue type=error]Invalid slug '$slug'"; exit 1
+                    fi
+                    echo "Branch slug: $slug"
+                    echo "##vso[task.setvariable variable=slug;isOutput=true]$slug"
+                  name: branch
+                  displayName: Compute branch slug
+
+                - task: AzureCLI@2
+                  name: infra
+                  displayName: Bicep → feature Web App (features RG) + App Config label
+                  inputs:
+                    azureSubscription: $(featureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # Branch name and slug arrive through env: and are always quoted: never as $(macros) in script text.
+                    inlineScript: |
+                      set -euo pipefail
+                      branch="${BUILD_SOURCEBRANCH#refs/heads/}"
+                      out=$(az deployment group create -g "$FEATURE_RG" -n "feature-$SLUG" \
+                        -f "$PIPELINE_WORKSPACE/infra/feature-app.bicep" \
+                        -p environmentName="$ENVIRONMENT_NAME" sharedResourceGroup="$RESOURCE_GROUP" \
+                           branchName="$branch" branchSlug="$SLUG" appVersion="$BUILD_BUILDNUMBER" \
+                        --query properties.outputs -o json)
+                      appcs=$(echo "$out" | jq -r .appConfigName.value)
+
+                      # Label-scoped overrides: only this branch's app sees them (data plane, Entra auth).
+                      az appconfig kv set -n "$appcs" --auth-mode login --key 'App:Banner' --label "$SLUG" --yes -o none \
+                        --value "Feature environment for $branch: shares the dev database (read-only); settings overridden via App Configuration label \"$SLUG\"."
+                      az appconfig feature set -n "$appcs" --auth-mode login --feature ShowRelevanceScore --label "$SLUG" --yes -o none
+                      az appconfig feature enable -n "$appcs" --auth-mode login --feature ShowRelevanceScore --label "$SLUG" --yes -o none
+
+                      echo "##vso[task.setvariable variable=webAppName;isOutput=true]$(echo "$out" | jq -r .webAppName.value)"
+                      echo "##vso[task.setvariable variable=webAppUrl;isOutput=true]$(echo "$out" | jq -r .webAppUrl.value)"
+                  env:
+                    SLUG: $(branch.slug)
+                    FEATURE_RG: $(featureResourceGroup)
+                    RESOURCE_GROUP: $(resourceGroup)
+                    ENVIRONMENT_NAME: $(environmentName)
+
+                - task: AzureWebApp@1
+                  displayName: Deploy feature Web App
+                  inputs:
+                    azureSubscription: $(featureServiceConnection)
+                    appType: webAppLinux
+                    appName: $(infra.webAppName)
+                    package: $(Pipeline.Workspace)/api/api.zip
+                    runtimeStack: DOTNETCORE|10.0
+                    deploymentMethod: zipDeploy
+
+                - template: templates/smoke-test.yml
+                  parameters:
+                    url: $(infra.webAppUrl)
+
+                - bash: |
+                    set -euo pipefail
+                    branch="${BUILD_SOURCEBRANCH#refs/heads/}"
+                    summary="$AGENT_TEMPDIRECTORY/env.md"
+                    { echo "### Feature environment"; echo; printf '%s → %s\n' "$branch" "$WEB_APP_URL"; } > "$summary"
+                    echo "##vso[task.uploadsummary]$summary"
+                    echo "##vso[build.addbuildtag]env-$SLUG"
+                  displayName: Publish environment URL
+                  env:
+                    SLUG: $(branch.slug)
+                    WEB_APP_URL: $(infra.webAppUrl)

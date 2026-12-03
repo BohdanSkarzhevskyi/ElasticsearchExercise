@@ -1,0 +1,83 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "1s",
+    "analysis": {
+      "char_filter": {
+        "strip_whitespace": { "type": "pattern_replace", "pattern": "\\s+", "replacement": "" }
+      },
+      "normalizer": {
+        "postcode_normalizer": { "type": "custom", "char_filter": ["strip_whitespace"], "filter": ["lowercase"] },
+        "lowercase_normalizer": { "type": "custom", "filter": ["lowercase", "asciifolding"] }
+      },
+      "tokenizer": {
+        "edge_ngram_tokenizer": {
+          "type": "edge_ngram", "min_gram": 2, "max_gram": 15, "token_chars": ["letter", "digit"]
+        }
+      },
+      "filter": {
+        "dutch_street_synonyms": {
+          "type": "synonym_graph",
+          "lenient": true,
+          "synonyms": [
+            "str, straat",
+            "ln, laan",
+            "pln, plein",
+            "gr, gracht",
+            "kd, kade",
+            "wg, weg",
+            "st, sint"
+          ]
+        }
+      },
+      "analyzer": {
+        "address_text": {
+          "type": "custom", "tokenizer": "standard", "filter": ["lowercase", "asciifolding"]
+        },
+        "address_search": {
+          "type": "custom", "tokenizer": "standard", "filter": ["lowercase", "asciifolding", "dutch_street_synonyms"]
+        },
+        "street_prefix": {
+          "type": "custom", "tokenizer": "edge_ngram_tokenizer", "filter": ["lowercase", "asciifolding"]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "id": { "type": "keyword" },
+      "displayName": {
+        "type": "search_as_you_type",
+        "analyzer": "address_text",
+        "search_analyzer": "address_search",
+        "max_shingle_size": 3
+      },
+      "street": {
+        "type": "text",
+        "analyzer": "address_text",
+        "search_analyzer": "address_search",
+        "fields": {
+          "keyword": { "type": "keyword", "normalizer": "lowercase_normalizer" },
+          "prefix": { "type": "text", "analyzer": "street_prefix", "search_analyzer": "address_text" }
+        }
+      },
+      "houseNumber": { "type": "integer" },
+      "houseLetter": { "type": "keyword", "normalizer": "lowercase_normalizer" },
+      "houseNumberAddition": { "type": "keyword", "normalizer": "lowercase_normalizer" },
+      "postalCode": { "type": "keyword", "normalizer": "postcode_normalizer" },
+      "postalCodeArea": { "type": "keyword" },
+      "city": { "type": "text", "analyzer": "address_text", "fields": { "keyword": { "type": "keyword" } } },
+      "municipality": { "type": "text", "analyzer": "address_text", "fields": { "keyword": { "type": "keyword" } } },
+      "municipalityCode": { "type": "keyword" },
+      "province": { "type": "keyword" },
+      "provinceCode": { "type": "keyword" },
+      "neighbourhood": { "type": "text", "analyzer": "address_text", "fields": { "keyword": { "type": "keyword" } } },
+      "district": { "type": "keyword" },
+      "addressableObjectId": { "type": "keyword" },
+      "location": { "type": "geo_point" },
+      "indexedAt": { "type": "date" }
+    }
+  }
+}

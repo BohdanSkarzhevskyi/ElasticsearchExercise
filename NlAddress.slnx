@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NlAddress.Api/NlAddress.Api.csproj" />
+    <Project Path="src/NlAddress.Core/NlAddress.Core.csproj" />
+    <Project Path="src/NlAddress.DbMigrator/NlAddress.DbMigrator.csproj" />
+    <Project Path="src/NlAddress.Functions/NlAddress.Functions.csproj" />
+    <Project Path="src/NlAddress.Infrastructure/NlAddress.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NlAddress.IntegrationTests/NlAddress.IntegrationTests.csproj" />
+    <Project Path="tests/NlAddress.UnitTests/NlAddress.UnitTests.csproj" />
+  </Folder>
+</Solution>

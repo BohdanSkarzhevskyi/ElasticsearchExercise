@@ -1,0 +1,81 @@
+# Nightly (and on-demand) cleanup of feature environments whose branch no longer exists.
+# Azure DevOps has no "branch deleted" trigger, so we reconcile: Web Apps tagged nladdress-purpose=feature-env in the
+# features resource group vs. branches present on the remote. Also removes the branch's App Configuration label.
+# Runs with the feature service connection: it can only touch rg-nladdress-dev-features and App Configuration data.
+trigger: none
+pr: none
+
+schedules:
+  - cron: '0 2 * * *'
+    displayName: Nightly feature-env cleanup
+    branches:
+      include: [main]
+    always: true
+
+parameters:
+  - name: forceSlug
+    displayName: Delete this feature env regardless of branch state (slug, optional)
+    type: string
+    default: ' '
+
+variables:
+  - template: templates/variables.yml
+
+pool:
+  ${{ if eq(variables.agentPool, 'hosted') }}:
+    vmImage: ubuntu-24.04
+  ${{ else }}:
+    name: ${{ variables.agentPool }}
+
+steps:
+  # No persisted credentials: the repository is public, so ls-remote needs no token, and nothing later in the job
+  # gets a Git credential it does not need.
+  - checkout: self
+    fetchDepth: 1
+    persistCredentials: false
+
+  - task: AzureCLI@2
+    displayName: Remove stale feature environments
+    inputs:
+      azureSubscription: $(featureServiceConnection)
+      scriptType: bash
+      scriptLocation: inlineScript
+      # The parameter arrives through env: and is validated: never template-expanded into script text.
+      inlineScript: |
+        set -euo pipefail
+        force="$(printf '%s' "${FORCE_SLUG:-}" | tr -d '[:space:]')"
+        if [[ -n "$force" && ! "$force" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]]; then
+          echo "##vso[task.logissue type=error]forceSlug must match ^[a-z0-9][a-z0-9-]{0,19}$"; exit 1
+        fi
+
+        branches=$(git ls-remote --heads origin | awk '{print $2}' | sed 's#refs/heads/##')
+        # Safety net: an empty list (auth/network problem) would otherwise mark every environment as stale.
+        if ! echo "$branches" | grep -qx 'main'; then
+          echo "##vso[task.logissue type=error]Could not list remote branches (main not found); refusing to delete anything."; exit 1
+        fi
+        echo "Remote branches:"; echo "$branches" | sed 's/^/  /'
+
+        appcs=$(az appconfig list -g "$RESOURCE_GROUP" --query "[0].name" -o tsv)
+
+        az webapp list -g "$FEATURE_RG" \
+          --query "[?tags.\"nladdress-purpose\"=='feature-env'].{name:name, branch:tags.\"nladdress-branch\", slug:tags.\"nladdress-slug\"}" -o tsv |
+        while IFS=$'\t' read -r name branch slug; do
+          # Never act on an app without a valid slug: an empty --label would address the shared (null-label) keys.
+          if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]]; then
+            echo "##vso[task.logissue type=warning]skip $name: missing or invalid nladdress-slug tag"
+            continue
+          fi
+          if [[ "$slug" != "$force" ]] && echo "$branches" | grep -qxF "$branch"; then
+            echo "keep   $name ($branch)"
+            continue
+          fi
+          echo "delete $name ($branch)"
+          az webapp delete -g "$FEATURE_RG" -n "$name"
+          az appconfig kv delete -n "$appcs" --auth-mode login --key '*' --label "$slug" --yes -o none || true
+          az appconfig kv delete -n "$appcs" --auth-mode login --key '.appconfig.featureflag/*' --label "$slug" --yes -o none || true
+          az deployment group delete -g "$FEATURE_RG" -n "feature-$slug" --no-wait || true
+        done
+    env:
+      FORCE_SLUG: ${{ parameters.forceSlug }}
+      RESOURCE_GROUP: $(resourceGroup)
+      FEATURE_RG: $(featureResourceGroup)

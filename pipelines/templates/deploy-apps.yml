@@ -1,0 +1,31 @@
+# Deploys the API (with the React build) and the Function App packages. Used for the normal deployment and for
+# rollback (same steps, previous build's packages).
+parameters:
+  - name: serviceConnection
+    type: string
+  - name: webAppName
+    type: string
+  - name: functionAppName
+    type: string
+  - name: packages
+    type: string
+
+steps:
+  - task: AzureWebApp@1
+    displayName: Deploy Web App (API + React)
+    inputs:
+      azureSubscription: ${{ parameters.serviceConnection }}
+      appType: webAppLinux
+      appName: ${{ parameters.webAppName }}
+      package: ${{ parameters.packages }}/api/api.zip
+      runtimeStack: DOTNETCORE|10.0
+      deploymentMethod: zipDeploy
+
+  - task: AzureFunctionApp@2
+    displayName: Deploy Function App (Flex Consumption)
+    inputs:
+      connectedServiceNameARM: ${{ parameters.serviceConnection }}
+      appType: functionAppLinux
+      isFlexConsumption: true
+      appName: ${{ parameters.functionAppName }}
+      package: ${{ parameters.packages }}/functions/functions.zip

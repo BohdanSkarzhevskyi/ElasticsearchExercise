@@ -1,0 +1,28 @@
+# Polls the readiness endpoint until the freshly deployed app is ready (cold start + App Config + SQL wake-up),
+# then checks the security headers and one real search. 'Degraded' (200) counts as ready.
+parameters:
+  - name: url
+    type: string
+  - name: attempts
+    type: number
+    default: 30
+
+steps:
+  - bash: |
+      set -u
+      url="$APP_URL"
+      for i in $(seq 1 "$ATTEMPTS"); do
+        code=$(curl -s -o /tmp/health.json -w '%{http_code}' "$url/health/ready" || true)
+        echo "attempt $i: HTTP $code"
+        if [ "$code" = "200" ]; then cat /tmp/health.json; echo; break; fi
+        sleep 10
+      done
+      [ "$code" = "200" ] || { echo "##vso[task.logissue type=error]$url is not healthy"; cat /tmp/health.json 2>/dev/null; exit 1; }
+      curl -fsS "$url/api/info"; echo
+      curl -fsSI "$url/" | grep -qi '^content-security-policy:' || { echo "##vso[task.logissue type=error]missing CSP header"; exit 1; }
+      curl -fsS "$url/api/addresses/search?q=utrecht&pageSize=1" > /dev/null
+      echo "Smoke test passed for $url"
+    displayName: Smoke test ${{ parameters.url }}
+    env:
+      APP_URL: ${{ parameters.url }}
+      ATTEMPTS: ${{ parameters.attempts }}

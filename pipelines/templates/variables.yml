@@ -1,0 +1,18 @@
+variables:
+  # Agent pool: 'hosted' = Microsoft-hosted ubuntu-24.04; anything else = that self-hosted pool
+  # (nladdress-local: infra/scripts/install-selfhosted-agent.sh). Read at compile time by the pool: sections.
+  agentPool: nladdress-local
+  # Azure Resource Manager service connections (workload identity federation).
+  # sc-nladdress-dev: main branch only (add a Branch control check in Azure DevOps). Contributor + constrained RBAC
+  # admin + App Configuration Data Owner on rg-nladdress-dev, member of the SQL admin group (grant-pipeline.sh).
+  azureServiceConnection: sc-nladdress-dev
+  # sc-nladdress-feature: feature branches + cleanup. Contributor on rg-nladdress-dev-features only, read on the
+  # shared RG, App Configuration Data Owner on the store (grant-feature-pipeline.sh).
+  featureServiceConnection: sc-nladdress-feature
+  resourceGroup: rg-nladdress-dev
+  featureResourceGroup: rg-nladdress-dev-features
+  environmentName: dev
+  dotnetVersion: 10.0.x
+  nodeVersion: 24.x
+  buildConfiguration: Release
+  NUGET_PACKAGES: $(Pipeline.Workspace)/.nuget/packages

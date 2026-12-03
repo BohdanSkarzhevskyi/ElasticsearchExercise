@@ -1,0 +1,69 @@
+# Local development stack: Elasticsearch + Kibana + SQL Server + Azurite (Storage emulator).
+#   docker compose up -d --wait      # --wait blocks until every healthcheck passes (SQL takes ~20-40 s on first start)
+#   dotnet run --project src/NlAddress.DbMigrator -- --connection-string "<see appsettings.Development.json>" --ensure-database
+#
+# Security: every port is published on 127.0.0.1 only. Elasticsearch runs without authentication and SQL Server
+# uses a committed sa password, so nothing here may be reachable from the LAN (Docker bypasses ufw/firewalld).
+# Images are pinned; bump them deliberately (and the SQL tag in tests/.../InfrastructureFixture.cs with it).
+name: nladdress
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.3
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false   # local only (loopback); Azure/CI clusters use API keys / TLS
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+      # Absolute free-space watermarks instead of disabling the disk guard: dev disks are often >90% full,
+      # but ES must still stop writing before it fills the host disk.
+      - cluster.routing.allocation.disk.watermark.low=2gb
+      - cluster.routing.allocation.disk.watermark.high=1gb
+      - cluster.routing.allocation.disk.watermark.flood_stage=500mb
+    ports: ["127.0.0.1:9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    mem_limit: 2g
+    restart: unless-stopped
+    healthcheck:
+      # Plain _cluster/health returns 200 even when the cluster is red.
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 30
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.5.3
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports: ["127.0.0.1:5601:5601"]
+    mem_limit: 1g
+    restart: unless-stopped
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=Local_Dev_Passw0rd!   # local only (loopback)
+    ports: ["127.0.0.1:14333:1433"]
+    volumes: [sqldata:/var/opt/mssql]
+    mem_limit: 2g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b -o /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 30
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0
+    # 0.0.0.0 inside the container is required for port publishing; the host side is bound to 127.0.0.1 below.
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --skipApiVersionCheck
+    ports: ["127.0.0.1:10000:10000", "127.0.0.1:10001:10001", "127.0.0.1:10002:10002"]
+    restart: unless-stopped
+
+volumes:
+  esdata:
+  sqldata:
