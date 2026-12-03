@@ -21,11 +21,9 @@ parameters:
 variables:
   - template: templates/variables.yml
 
+# Self-hosted pool (infra/scripts/install-selfhosted-agent.sh). For Microsoft-hosted agents use `vmImage: ubuntu-24.04`.
 pool:
-  ${{ if eq(variables.agentPool, 'hosted') }}:
-    vmImage: ubuntu-24.04
-  ${{ else }}:
-    name: ${{ variables.agentPool }}
+  name: nladdress-local
 
 steps:
   # No persisted credentials: the repository is public, so ls-remote needs no token, and nothing later in the job

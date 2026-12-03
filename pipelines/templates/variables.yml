@@ -1,7 +1,4 @@
 variables:
-  # Agent pool: 'hosted' = Microsoft-hosted ubuntu-24.04; anything else = that self-hosted pool
-  # (nladdress-local: infra/scripts/install-selfhosted-agent.sh). Read at compile time by the pool: sections.
-  agentPool: nladdress-local
   # Azure Resource Manager service connections (workload identity federation).
   # sc-nladdress-dev: main branch only (add a Branch control check in Azure DevOps). Contributor + constrained RBAC
   # admin + App Configuration Data Owner on rg-nladdress-dev, member of the SQL admin group (grant-pipeline.sh).

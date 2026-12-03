@@ -26,11 +26,9 @@ variables:
   - template: templates/variables.yml
   - group: nladdress-dev # SqlAdminGroupName, SqlAdminGroupObjectId
 
+# Self-hosted pool (infra/scripts/install-selfhosted-agent.sh). For Microsoft-hosted agents use `vmImage: ubuntu-24.04`.
 pool:
-  ${{ if eq(variables.agentPool, 'hosted') }}:
-    vmImage: ubuntu-24.04
-  ${{ else }}:
-    name: ${{ variables.agentPool }}
+  name: nladdress-local
 
 stages:
   # ------------------------------------------------------------------------------------------
