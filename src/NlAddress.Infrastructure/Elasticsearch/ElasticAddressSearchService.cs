@@ -16,9 +16,13 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
     public string Provider => "Elasticsearch";
     private string Alias => options.Value.IndexAlias;
 
+    /// <summary>
+    /// Free-text fields. Not 'neighbourhood': names like "Lange Elisabethstraat, Mariaplaats en omgeving" would make a
+    /// street query return addresses on other streets, and the SQL fallback matches DisplayName only.
+    /// </summary>
     internal static readonly Field[] TextFields =
     [
-        "displayName", "displayName._2gram", "displayName._3gram", "street^2", "street.prefix", "city", "neighbourhood",
+        "displayName", "displayName._2gram", "displayName._3gram", "street^2", "street.prefix", "city",
     ];
 
     [GeneratedRegex(@"^\s*([1-9][0-9]{3})\s*([A-Za-z]{0,2})\s*$")]
@@ -141,7 +145,9 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
     {
         if (string.IsNullOrWhiteSpace(prefix)) return [];
 
-        var response = await client.SearchAsync<AddressDocument>(new SearchRequest(Alias)
+        // Source filtering returns only id + displayName, so deserialize into SuggestionDocument: AddressDocument's
+        // required properties would make deserialization throw.
+        var response = await client.SearchAsync<SuggestionDocument>(new SearchRequest(Alias)
         {
             Size = Math.Clamp(size, 1, 20),
             Timeout = $"{(long)options.Value.SearchTimeout.TotalMilliseconds}ms",
@@ -210,7 +216,7 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
     private static AddressHit ToHit(Hit<AddressDocument> hit) =>
         new(hit.Source!.ToAddress(), hit.Score, FirstHighlight(hit));
 
-    private static string? FirstHighlight(Hit<AddressDocument> hit) =>
+    private static string? FirstHighlight<T>(Hit<T> hit) =>
         hit.Highlight?.TryGetValue("displayName", out var values) == true ? values.FirstOrDefault() : null;
 
     private static IReadOnlyList<FacetBucket> Buckets(SearchResponse<AddressDocument> response, string name) =>
@@ -224,3 +230,6 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
             throw new InvalidOperationException($"Elasticsearch search failed: {response.ElasticsearchServerError?.Error?.Type ?? "no response"} {response.ElasticsearchServerError?.Error?.Reason}");
     }
 }
+
+/// <summary>The filtered _source of a suggestion hit (id + displayName only).</summary>
+internal sealed record SuggestionDocument(string Id, string DisplayName);

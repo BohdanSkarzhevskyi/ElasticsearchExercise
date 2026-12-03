@@ -109,7 +109,7 @@ echo "==> Branch control on sc-nladdress-dev: refs/heads/main only"
 # Needs the PAT scope "Pipeline Resources: use & manage"; without it, warn and continue (add the check in the UI).
 add_branch_control() {
   local checks
-  checks=$(ado GET "$PROJECT/_apis/pipelines/checks/configurations?resourceType=endpoint&resourceId=$DEV_SC_ID&api-version=7.1-preview.1") || return 1
+  checks=$(ado GET "$PROJECT/_apis/pipelines/checks/configurations?resourceType=endpoint&resourceId=$DEV_SC_ID&\$expand=settings&api-version=7.1-preview.1") || return 1
 if [[ "$(echo "$checks" | jqr "sum(1 for c in d['value'] if c.get('settings',{}).get('definitionRef',{}).get('name')=='evaluatebranchProtection')")" == "0" ]]; then
   ado POST "$PROJECT/_apis/pipelines/checks/configurations?api-version=7.1-preview.1" "$(python3 -c "import json,sys;print(json.dumps({
     'type':{'id':'fe1de3ee-a436-41b4-bb20-f6eb4cb879a7','name':'Task Check'},
