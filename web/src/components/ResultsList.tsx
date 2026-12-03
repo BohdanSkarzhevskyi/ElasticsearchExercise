@@ -1,4 +1,5 @@
 import type { AddressHit } from '../api'
+import { formatPostcode } from '../format'
 import { Highlighted } from './Highlighted'
 
 interface Props {
@@ -9,24 +10,47 @@ interface Props {
 }
 
 export function ResultsList({ hits, selectedId, showScore, onSelect }: Props) {
-  if (hits.length === 0) return <p className="empty">No addresses found.</p>
+  if (hits.length === 0)
+    return (
+      <div className="empty">
+        <p>No addresses found.</p>
+        <p className="muted">Try a street and number (“Damrak 1”), a postcode (“3511 KZ”) or a city.</p>
+      </div>
+    )
   return (
     <ol className="results">
-      {hits.map((h) => (
-        <li key={h.address.id} className={h.address.id === selectedId ? 'selected' : undefined}>
-          <button type="button" onClick={() => onSelect(h)}>
-            <span className="name">
-              <Highlighted text={h.highlightedDisplayName} fallback={h.address.displayName} />
-            </span>
-            <span className="meta">
-              {h.address.municipality} · {h.address.province}
-              {h.address.neighbourhood ? ` · ${h.address.neighbourhood}` : ''}
-              {h.distanceMeters != null && <> · {Math.round(h.distanceMeters)} m</>}
-              {showScore && h.score != null && <> · score {h.score.toFixed(2)}</>}
-            </span>
-          </button>
-        </li>
-      ))}
+      {hits.map((h, i) => {
+        const a = h.address
+        const isSelected = a.id === selectedId
+        return (
+          <li key={a.id}>
+            <button
+              type="button"
+              className={isSelected ? 'result selected' : 'result'}
+              aria-current={isSelected || undefined}
+              onClick={() => onSelect(h)}
+            >
+              <span className="rank" aria-hidden="true">
+                {i + 1}
+              </span>
+              <span className="result-body">
+                <span className="name">
+                  <Highlighted text={h.highlightedDisplayName} fallback={a.displayName} />
+                </span>
+                <span className="meta">
+                  {a.city}
+                  {a.municipality !== a.city && ` · ${a.municipality}`} · {a.province}
+                </span>
+              </span>
+              <span className="result-side">
+                <span className="postcode">{formatPostcode(a.postalCode)}</span>
+                {h.distanceMeters != null && <span className="badge">{Math.round(h.distanceMeters)} m</span>}
+                {showScore && h.score != null && <span className="badge score">{h.score.toFixed(2)}</span>}
+              </span>
+            </button>
+          </li>
+        )
+      })}
     </ol>
   )
 }

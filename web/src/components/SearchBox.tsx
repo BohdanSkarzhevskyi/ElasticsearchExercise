@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { api, type Suggestion } from '../api'
 import { useDebounce } from '../useDebounce'
 import { Highlighted } from './Highlighted'
@@ -16,6 +16,19 @@ export function SearchBox({ value, onChange, onPick }: Props) {
   const [active, setActive] = useState(-1)
   const debounced = useDebounce(value, 150)
   const listId = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  // "/" focuses the search box from anywhere on the page (unless the user is already typing somewhere).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (e.key !== '/' || target?.closest('input, textarea, select, [contenteditable]')) return
+      e.preventDefault()
+      inputRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const enabled = debounced.trim().length >= 2
   const visible = enabled ? suggestions : []
@@ -40,14 +53,19 @@ export function SearchBox({ value, onChange, onPick }: Props) {
 
   return (
     <div className="searchbox">
+      <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
       <input
+        ref={inputRef}
         type="search"
         role="combobox"
         aria-expanded={open && visible.length > 0}
         aria-controls={listId}
         aria-autocomplete="list"
         aria-label="Search Dutch addresses"
-        placeholder="Street, house number, postcode or city — e.g. “Damrak 1” or “3511 KZ”"
+        placeholder="Search “Damrak 1”, “3511 KZ” or a city"
         value={value}
         autoFocus
         onChange={(e) => {
@@ -72,6 +90,9 @@ export function SearchBox({ value, onChange, onPick }: Props) {
           }
         }}
       />
+      <kbd className="search-kbd" aria-hidden="true">
+        /
+      </kbd>
       {open && visible.length > 0 && (
         <ul id={listId} role="listbox" className="suggestions">
           {visible.map((s, i) => (
