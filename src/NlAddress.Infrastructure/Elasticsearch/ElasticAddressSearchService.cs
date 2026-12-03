@@ -163,7 +163,10 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
             {
                 PreTags = ["<mark>"],
                 PostTags = ["</mark>"],
-                Fields = new Dictionary<Field, HighlightField> { ["displayName"] = new HighlightField { NumberOfFragments = 0 } },
+                Fields = new Dictionary<Field, HighlightField>
+                {
+                    ["displayName"] = new HighlightField { NumberOfFragments = 0, HighlightQuery = BuildSuggestHighlightQuery(prefix) },
+                },
             },
         }, ct);
         EnsureValid(response);
@@ -173,6 +176,27 @@ public sealed partial class ElasticAddressSearchService(ElasticsearchClient clie
             .Select(h => new Suggestion(h.Source!.Id, h.Source.DisplayName, FirstHighlight(h)))
             .ToList();
     }
+
+    /// <summary>
+    /// bool_prefix sends the last (prefix) term to the hidden <c>displayName._index_prefix</c> field, so a highlighter on
+    /// <c>displayName</c> finds nothing for input like "keizersg". Highlight with one case-insensitive wildcard per typed
+    /// token instead: it marks exactly the words that matched, including the one being typed.
+    /// </summary>
+    internal static Query BuildSuggestHighlightQuery(string prefix) => new BoolQuery
+    {
+        Should = LimitTokens(prefix.Trim())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(token => (Query)new WildcardQuery
+            {
+                Field = "displayName",
+                Value = EscapeWildcard(token) + "*",
+                CaseInsensitive = true,
+            })
+            .ToList(),
+    };
+
+    private static string EscapeWildcard(string token) =>
+        token.Replace(@"\", @"\\").Replace("*", @"\*").Replace("?", @"\?");
 
     public async Task<AddressSearchResult> NearbyAsync(NearbyQuery query, CancellationToken ct = default)
     {
