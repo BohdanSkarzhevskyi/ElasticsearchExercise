@@ -313,7 +313,7 @@ stages:
                       branch="${BUILD_SOURCEBRANCH#refs/heads/}"
                       out=$(az deployment group create -g "$FEATURE_RG" -n "feature-$SLUG" \
                         -f "$PIPELINE_WORKSPACE/infra/feature-app.bicep" \
-                        -p environmentName="$ENVIRONMENT_NAME" sharedResourceGroup="$RESOURCE_GROUP" \
+                        -p environmentName="$NLADDRESS_ENV_NAME" sharedResourceGroup="$RESOURCE_GROUP" \
                            branchName="$branch" branchSlug="$SLUG" appVersion="$BUILD_BUILDNUMBER" \
                         --query properties.outputs -o json)
                       appcs=$(echo "$out" | jq -r .appConfigName.value)
@@ -330,7 +330,8 @@ stages:
                     SLUG: $(branch.slug)
                     FEATURE_RG: $(featureResourceGroup)
                     RESOURCE_GROUP: $(resourceGroup)
-                    ENVIRONMENT_NAME: $(environmentName)
+                    # Not ENVIRONMENT_NAME: deployment jobs export the built-in Environment.Name (nladdress-feature) under that name.
+                    NLADDRESS_ENV_NAME: $(environmentName)
 
                 - task: AzureWebApp@1
                   displayName: Deploy feature Web App

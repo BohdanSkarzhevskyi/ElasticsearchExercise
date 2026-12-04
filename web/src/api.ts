@@ -1,3 +1,6 @@
+/** Radius of the map-click / "nearby" geo_distance search. */
+export const NEARBY_RADIUS_M = 300
+
 export interface Address {
   id: string
   displayName: string

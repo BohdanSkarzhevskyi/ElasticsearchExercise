@@ -5,7 +5,8 @@
 #   - Reader on the shared RG (the template references the identity, App Insights, SQL, App Configuration)
 #   - Managed Identity Operator on the read-only 'feature' identity only (to attach it to feature Web Apps)
 #   - App Configuration Data Owner on the store (writes the branch label's overrides; also used by cleanup)
-# Not granted: role assignments, SQL admin, Key Vault, storage, the dev Web App or the Function App.
+# Not granted: role assignments, SQL admin, Key Vault, storage, the dev Web App or the Function App, or the Log
+# Analytics workspace keys (so feature Web Apps get no diagnostic setting; they still report to App Insights).
 # Residual risk: Data Owner on the store also allows editing shared (null-label) keys; App Configuration has no
 # label-scoped RBAC. Run after bootstrap.sh (the RG, identity and store must exist).
 # Usage: ./infra/scripts/grant-feature-pipeline.sh <service-principal-app-id>
